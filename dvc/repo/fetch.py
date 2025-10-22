@@ -1,5 +1,5 @@
 import logging
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 from dvc.exceptions import DownloadError
 from dvc_data.index import DataIndex, FileStorage
@@ -7,53 +7,6 @@ from dvc_data.index import DataIndex, FileStorage
 from . import locked
 
 logger = logging.getLogger(__name__)
-
-
-def _collect_indexes(  # noqa: PLR0913
-    repo,
-    targets=None,
-    remote=None,
-    all_branches=False,
-    with_deps=False,
-    all_tags=False,
-    recursive=False,
-    all_commits=False,
-    revs=None,
-    max_size=None,
-    types=None,
-):
-    indexes = {}
-    collection_exc = None
-    for rev in repo.brancher(
-        revs=revs,
-        all_branches=all_branches,
-        all_tags=all_tags,
-        all_commits=all_commits,
-    ):
-        saved_remote = repo.config["core"].get("remote")
-        try:
-            if remote:
-                repo.config["core"]["remote"] = remote
-
-            idx = repo.index.targets_view(
-                targets,
-                with_deps=with_deps,
-                recursive=recursive,
-                max_size=max_size,
-                types=types,
-            )
-            indexes[idx.data_tree.hash_info.value] = idx.data["repo"]
-        except Exception as exc:  # pylint: disable=broad-except
-            collection_exc = exc
-            logger.exception("failed to collect '%s'", rev or "workspace")
-        finally:
-            if remote:
-                repo.config["core"]["remote"] = saved_remote
-
-    if not indexes and collection_exc:
-        raise collection_exc
-
-    return indexes
 
 
 @locked
@@ -70,7 +23,6 @@ def fetch(  # noqa: C901, PLR0913
     run_cache=False,
     revs=None,
     max_size=None,
-    types=None,
 ) -> int:
     """Download data items from a cloud and imported repositories
 
@@ -102,35 +54,41 @@ def fetch(  # noqa: C901, PLR0913
     except DownloadError as exc:
         failed_count += exc.amount
 
-    indexes = _collect_indexes(
-        self,
-        targets=targets,
-        remote=remote,
-        all_branches=all_branches,
-        with_deps=with_deps,
-        all_tags=all_tags,
-        recursive=recursive,
-        all_commits=all_commits,
+    indexes = []
+    index_keys = set()
+    for _ in self.brancher(
         revs=revs,
-        max_size=max_size,
-        types=types,
-    )
+        all_branches=all_branches,
+        all_tags=all_tags,
+        all_commits=all_commits,
+    ):
+        saved_remote = self.config["core"].get("remote")
+        try:
+            if remote:
+                self.config["core"]["remote"] = remote
 
-    cache_key = ("fetch", tokenize(sorted(indexes.keys())))
+            idx = self.index.targets_view(
+                targets,
+                with_deps=with_deps,
+                recursive=recursive,
+                max_size=max_size,
+            )
+            index_keys.add(idx.data_tree.hash_info.value)
+            indexes.append(idx.data["repo"])
+        finally:
+            if remote:
+                self.config["core"]["remote"] = saved_remote
+
+    cache_key = ("fetch", tokenize(sorted(index_keys)))
 
     with Callback.as_tqdm_callback(
         desc="Collecting",
         unit="entry",
     ) as cb:
         data = collect(
-            indexes.values(),
-            "remote",
-            cache_index=self.data_index,
-            cache_key=cache_key,
-            callback=cb,
+            indexes, cache_index=self.data_index, cache_key=cache_key, callback=cb
         )
-    data, unversioned_count = _log_unversioned(data)
-    failed_count += unversioned_count
+    failed_count += _log_unversioned(data)
 
     with Callback.as_tqdm_callback(
         desc="Fetching",
@@ -143,7 +101,7 @@ def fetch(  # noqa: C901, PLR0913
                 callback=cb,
             )  # pylint: disable=assignment-from-no-return
         finally:
-            for fs_index in data:
+            for fs_index in data.values():
                 fs_index.close()
 
     if fetch_transferred:
@@ -158,13 +116,11 @@ def fetch(  # noqa: C901, PLR0913
     return transferred_count
 
 
-def _log_unversioned(data: List["DataIndex"]) -> Tuple[List["DataIndex"], int]:
-    ret: List["DataIndex"] = []
+def _log_unversioned(data: Dict[Tuple[str, str], "DataIndex"]) -> int:
     unversioned: List[str] = []
-    for fs_index in data:
+    for by_fs, fs_index in data.items():
         remote = fs_index.storage_map[()].remote
         if not isinstance(remote, FileStorage) or not remote.fs.version_aware:
-            ret.append(fs_index)
             continue
 
         fs = remote.fs
@@ -176,8 +132,7 @@ def _log_unversioned(data: List["DataIndex"]) -> Tuple[List["DataIndex"], int]:
             else:
                 index[key] = entry
         fs_index.close()
-        ret.append(index)
-
+        data[by_fs] = index
     if unversioned:
         logger.warning(
             (
@@ -186,4 +141,4 @@ def _log_unversioned(data: List["DataIndex"]) -> Tuple[List["DataIndex"], int]:
             ),
             "\n".join(unversioned),
         )
-    return ret, len(unversioned)
+    return len(unversioned)

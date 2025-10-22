@@ -548,24 +548,12 @@ class Output:
         _, hash_info = self._get_hash_meta()
         return hash_info
 
-    def _build(
-        self, *args, no_progress_bar=False, **kwargs
-    ) -> Tuple["HashFileDB", "Meta", "HashFile"]:
-        from dvc.ui import ui
-
-        with ui.progress(
-            unit="file",
-            desc=f"Collecting files and computing hashes in {self}",
-            disable=no_progress_bar,
-        ) as pb:
-            return build(*args, callback=pb.as_callback(), **kwargs)
-
     def _get_hash_meta(self):
         if self.use_cache:
             odb = self.cache
         else:
             odb = self.local_cache
-        _, meta, obj = self._build(
+        _, meta, obj = build(
             odb,
             self.fs_path,
             self.fs,
@@ -715,7 +703,7 @@ class Output:
 
         self._update_legacy_hash_name()
         if self.use_cache:
-            _, self.meta, self.obj = self._build(
+            _, self.meta, self.obj = build(
                 self.cache,
                 self.fs_path,
                 self.fs,
@@ -723,7 +711,7 @@ class Output:
                 ignore=self.dvcignore,
             )
         else:
-            _, self.meta, self.obj = self._build(
+            _, self.meta, self.obj = build(
                 self.local_cache,
                 self.fs_path,
                 self.fs,
@@ -775,7 +763,7 @@ class Output:
             if granular:
                 obj = self._commit_granular_dir(filter_info, hardlink)
             else:
-                staging, _, obj = self._build(
+                staging, _, obj = build(
                     self.cache,
                     filter_info or self.fs_path,
                     self.fs,
@@ -806,7 +794,7 @@ class Output:
 
     def _commit_granular_dir(self, filter_info, hardlink) -> Optional["HashFile"]:
         prefix = self.fs.path.parts(self.fs.path.relpath(filter_info, self.fs_path))
-        staging, _, obj = self._build(
+        staging, _, obj = build(
             self.cache,
             self.fs_path,
             self.fs,
@@ -1033,7 +1021,7 @@ class Output:
 
         upload = not (update and from_fs.isdir(from_info))
         jobs = jobs or min((from_fs.jobs, odb.fs.jobs))
-        staging, self.meta, obj = self._build(
+        staging, self.meta, obj = build(
             odb,
             from_info,
             from_fs,
@@ -1369,7 +1357,7 @@ class Output:
         new: "HashFile"
         try:
             assert self.hash_name
-            staging, meta, obj = self._build(
+            staging, meta, obj = build(
                 cache,
                 path,
                 self.fs,
@@ -1414,9 +1402,7 @@ class Output:
         otransfer(staging, self.cache, {obj.hash_info}, hardlink=relink, shallow=False)
 
         if relink:
-            with CheckoutCallback(
-                desc=f"Checking out {path}", unit="files"
-            ) as callback:
+            with CheckoutCallback(desc="Checking out {path}", unit="files") as callback:
                 self._checkout(
                     path,
                     self.fs,
